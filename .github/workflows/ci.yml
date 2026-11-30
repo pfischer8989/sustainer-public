@@ -1,0 +1,280 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Sustainer depends on AURA by relative path (../aura). Pin the commit the
+  # plugin is developed against; bump it on purpose, together with Cargo.lock.
+  AURA_REPO: LX-Audiolabs/aura
+  AURA_REF: 1e7a78a1ebf50d24b0af4c91398d0c1aa4b42948
+  CLAP_VALIDATOR_VERSION: "0.4.1"
+  CLAP_VALIDATOR_ASSET: clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
+  CLAP_VALIDATOR_ASSET_MACOS: clap-validator-0.4.1-127-g152b982-macos-universal.zip
+  # The faceplate screenshots use the official slint-viewer of the pinned Slint
+  # version (Cargo.toml: slint =1.18.1). Bump both together.
+  SLINT_VIEWER_VERSION: "1.18.1"
+  SLINT_VIEWER_SHA256: 86b260e661cdc24dcadaf63266b034f3281cbec542afc26545a72a986fe42a13
+
+jobs:
+  faceplate:
+    # Renders ui/main.slint headless with `slint-viewer --screenshot` and
+    # uploads the PNGs, so the look can be reviewed without building the plugin.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out sustainer
+        uses: actions/checkout@v4
+        with:
+          path: sustainer
+
+      - name: Check out AURA (pinned, for its bundled fonts)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AURA_REPO }}
+          ref: ${{ env.AURA_REF }}
+          path: aura
+
+      - name: Install slint-viewer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libudev1 libinput10 libgbm1 libfontconfig1 libfreetype6
+          curl -fsSL -o "$RUNNER_TEMP/slint-viewer.tar.gz" \
+            "https://github.com/slint-ui/slint/releases/download/v${SLINT_VIEWER_VERSION}/slint-viewer-linux.tar.gz"
+          echo "${SLINT_VIEWER_SHA256}  $RUNNER_TEMP/slint-viewer.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/slint-viewer.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/slint-viewer" >> "$GITHUB_PATH"
+
+      - name: Render faceplate screenshots
+        run: sustainer/tools/render-faceplate.sh "$RUNNER_TEMP/faceplate" aura
+
+      - name: Upload faceplate screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: faceplate-screenshots
+          path: ${{ runner.temp }}/faceplate/*.png
+          if-no-files-found: error
+
+
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sustainer
+    steps:
+      - name: Check out sustainer
+        uses: actions/checkout@v4
+        with:
+          path: sustainer
+
+      - name: Check out AURA (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AURA_REPO }}
+          ref: ${{ env.AURA_REF }}
+          path: aura
+
+      - name: Install Linux build dependencies
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libclang-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev \
+            libxcb-dri2-0-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev \
+            libvulkan-dev libwayland-dev \
+            libfontconfig1-dev libfreetype-dev libudev-dev \
+            xvfb
+
+      - name: Install Rust (stable + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sustainer
+          cache-directories: aura/tools/cargo-aura/target
+
+      - name: cargo build
+        run: cargo build --locked --features clap
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets --features clap
+
+      - name: cargo test
+        run: cargo test --locked --features clap
+
+      - name: X11 first-frame test (Xvfb)
+        # The editor's first-frame guard (src/first_frame.rs) needs a real X
+        # server, so `cargo test` above lists its tests as ignored and they run
+        # here against Xvfb: they reproduce the REAPER first-open race in
+        # baseview and check the guard gets the window drawing, also when the
+        # editor is resized before its first frame, and that it keeps drawing
+        # after a resize.
+        run: xvfb-run -a cargo test --locked --features clap first_frame -- --ignored
+
+      - name: Install cargo-aura
+        working-directory: .
+        run: cargo install --path aura/tools/cargo-aura --locked
+
+      - name: Build release .clap
+        # `cargo aura build` only compiles; `install` also packages the cdylib
+        # as `Sustainer.clap`. CLAPINS points it at a scratch dir on the runner,
+        # never a real plugin folder.
+        env:
+          AURA_PATH: ${{ github.workspace }}/aura
+          CLAPINS: ${{ runner.temp }}/clap
+        run: |
+          cargo aura build --clap --release
+          cargo aura install --clap --release
+          ls -l "$CLAPINS"
+
+      - name: Install clap-validator
+        working-directory: .
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/clap-validator.zip" \
+            "https://github.com/free-audio/clap-validator/releases/download/${CLAP_VALIDATOR_VERSION}/${CLAP_VALIDATOR_ASSET}"
+          mkdir -p "$RUNNER_TEMP/clap-validator"
+          unzip -q "$RUNNER_TEMP/clap-validator.zip" -d "$RUNNER_TEMP/clap-validator"
+          # The zip wraps a .tar.gz that holds the binary.
+          tar -xzf "$RUNNER_TEMP"/clap-validator/*.tar.gz -C "$RUNNER_TEMP/clap-validator"
+          bin="$(find "$RUNNER_TEMP/clap-validator" -type f -name clap-validator | head -n1)"
+          chmod +x "$bin"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+
+      - name: clap-validator (headless)
+        # Runs with no display. No checks are skipped; if one ever has to be
+        # skipped for lack of a display, pass it with --test-filter/--invert-filter
+        # here and list it in the README.
+        working-directory: .
+        run: |
+          clap-validator --version
+          plugin="$(find "$RUNNER_TEMP/clap" -maxdepth 1 -name '*.clap' | head -n1)"
+          test -n "$plugin"
+          clap-validator validate "$plugin"
+
+  macos:
+    # Builds Sustainer.clap for macOS as a universal (arm64 + x86_64) bundle
+    # with tools/package-macos.sh, validates it and uploads it, zipped with
+    # ditto so the bundle keeps its permissions and ad-hoc signature.
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: sustainer
+    steps:
+      - name: Check out sustainer
+        uses: actions/checkout@v4
+        with:
+          path: sustainer
+
+      - name: Check out AURA (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AURA_REPO }}
+          ref: ${{ env.AURA_REF }}
+          path: aura
+
+      - name: Install Rust (stable, both Apple targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sustainer
+          cache-directories: aura/tools/cargo-aura/target
+
+      - name: cargo test
+        run: cargo test --locked --features clap
+
+      - name: Check the enclosure texture has a JPEG decoder
+        # ui/enclosure.jpg is embedded as JPEG bytes and decoded at runtime by
+        # Slint's `image-decoders` feature (turned on by the FemtoVG renderer).
+        # Without it the faceplate falls back to a flat chassis.
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo tree --locked --features clap --target "$target" -e features -i i-slint-core \
+              | grep -F 'i-slint-core feature "image-decoders"'
+            cargo tree --locked --features clap --target "$target" -e features -i image \
+              | grep -F 'image feature "jpeg"'
+          done
+
+      - name: Install cargo-aura
+        working-directory: .
+        run: cargo install --path aura/tools/cargo-aura --locked
+
+      - name: Build universal Sustainer.clap
+        env:
+          AURA_PATH: ${{ github.workspace }}/aura
+        run: tools/package-macos.sh "$RUNNER_TEMP/clap"
+
+      - name: Check the enclosure texture is in both slices
+        run: |
+          bin="$RUNNER_TEMP/clap/Sustainer.clap/Contents/MacOS/Sustainer"
+          for arch in arm64 x86_64; do
+            lipo "$bin" -thin "$arch" -output "$RUNNER_TEMP/slice-$arch"
+            python3 - "$RUNNER_TEMP/slice-$arch" ui/enclosure.jpg <<'PY'
+          import sys
+          binary, texture = (open(p, "rb").read() for p in sys.argv[1:3])
+          assert texture in binary, f"{sys.argv[1]}: ui/enclosure.jpg not embedded"
+          print(f"{sys.argv[1]}: enclosure.jpg embedded ({len(texture)} bytes)")
+          PY
+          done
+
+      - name: Install clap-validator
+        working-directory: .
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/clap-validator.zip" \
+            "https://github.com/free-audio/clap-validator/releases/download/${CLAP_VALIDATOR_VERSION}/${CLAP_VALIDATOR_ASSET_MACOS}"
+          mkdir -p "$RUNNER_TEMP/clap-validator"
+          unzip -q "$RUNNER_TEMP/clap-validator.zip" -d "$RUNNER_TEMP/clap-validator"
+          # The zip may wrap a .tar.gz that holds the binary.
+          for archive in "$RUNNER_TEMP"/clap-validator/*.tar.gz; do
+            [ -e "$archive" ] && tar -xzf "$archive" -C "$RUNNER_TEMP/clap-validator"
+          done
+          bin="$(find "$RUNNER_TEMP/clap-validator" -type f -name clap-validator | head -n1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+
+      - name: clap-validator (arm64)
+        working-directory: .
+        run: |
+          clap-validator --version
+          clap-validator validate "$RUNNER_TEMP/clap/Sustainer.clap"
+
+      - name: clap-validator (x86_64 under Rosetta)
+        # Loads the x86_64 slice in an x86_64 validator process. Skipped, with
+        # a log line, if the runner has no Rosetta.
+        working-directory: .
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::notice::Rosetta is not available on this runner; x86_64 slice not validated"
+            exit 0
+          fi
+          arch -x86_64 "$(command -v clap-validator)" validate --in-process \
+            "$RUNNER_TEMP/clap/Sustainer.clap"
+
+      - name: Zip the bundle
+        run: |
+          ditto -c -k --keepParent "$RUNNER_TEMP/clap/Sustainer.clap" \
+            "$RUNNER_TEMP/Sustainer.clap.zip"
+
+      - name: Upload Sustainer.clap
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sustainer-macos-universal
+          path: ${{ runner.temp }}/Sustainer.clap.zip
+          if-no-files-found: error

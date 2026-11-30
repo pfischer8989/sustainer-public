@@ -1,0 +1,289 @@
+name: Release
+
+# Builds the pre-compiled Sustainer.clap zips for Linux x86_64 and macOS
+# universal (arm64 + x86_64) and, on a pushed `v*` tag only, publishes them with
+# a SHA256SUMS file as a GitHub Release.
+#
+# A manual run (workflow_dispatch) or a pull request that changes this file
+# builds the same zips and keeps them as a workflow artifact, so the packaging
+# can be checked without releasing anything.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/package-macos.sh
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a release half-way through publishing.
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep these in step with .github/workflows/ci.yml.
+  AURA_REPO: LX-Audiolabs/aura
+  AURA_REF: 1e7a78a1ebf50d24b0af4c91398d0c1aa4b42948
+  CLAP_VALIDATOR_VERSION: "0.4.1"
+  CLAP_VALIDATOR_ASSET: clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
+  CLAP_VALIDATOR_ASSET_MACOS: clap-validator-0.4.1-127-g152b982-macos-universal.zip
+
+jobs:
+  version:
+    # The name that goes into the zip file names: the tag on a tag push
+    # (Sustainer-v0.1.0-linux-x86_64.zip), otherwise dev-<short sha>.
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    steps:
+      - id: name
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            name="$REF_NAME"
+          else
+            name="dev-${SHA:0:7}"
+          fi
+          case "$name" in
+            *[!A-Za-z0-9._-]*) echo "unsupported characters in version name '$name'" >&2; exit 1 ;;
+          esac
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sustainer
+    env:
+      RELEASE_ZIP: Sustainer-${{ needs.version.outputs.name }}-linux-x86_64.zip
+    steps:
+      - name: Check out sustainer
+        uses: actions/checkout@v4
+        with:
+          path: sustainer
+
+      - name: Check out AURA (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AURA_REPO }}
+          ref: ${{ env.AURA_REF }}
+          path: aura
+
+      - name: Install Linux build dependencies
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libclang-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-icccm4-dev \
+            libxcb-dri2-0-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev \
+            libvulkan-dev libwayland-dev \
+            libfontconfig1-dev libfreetype-dev libudev-dev
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sustainer
+          cache-directories: aura/tools/cargo-aura/target
+
+      - name: Install cargo-aura
+        working-directory: .
+        run: cargo install --path aura/tools/cargo-aura --locked
+
+      - name: Build release Sustainer.clap
+        # `cargo aura install` packages the cdylib as `Sustainer.clap`. CLAPINS
+        # points it at a scratch dir on the runner, never a real plugin folder.
+        env:
+          AURA_PATH: ${{ github.workspace }}/aura
+          CLAPINS: ${{ runner.temp }}/clap
+        run: |
+          cargo aura install --clap --release --locked
+          test -e "$CLAPINS/Sustainer.clap"
+          ls -l "$CLAPINS"
+
+      - name: Install clap-validator
+        working-directory: .
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/clap-validator.zip" \
+            "https://github.com/free-audio/clap-validator/releases/download/${CLAP_VALIDATOR_VERSION}/${CLAP_VALIDATOR_ASSET}"
+          mkdir -p "$RUNNER_TEMP/clap-validator"
+          unzip -q "$RUNNER_TEMP/clap-validator.zip" -d "$RUNNER_TEMP/clap-validator"
+          # The zip wraps a .tar.gz that holds the binary.
+          tar -xzf "$RUNNER_TEMP"/clap-validator/*.tar.gz -C "$RUNNER_TEMP/clap-validator"
+          bin="$(find "$RUNNER_TEMP/clap-validator" -type f -name clap-validator | head -n1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+
+      - name: clap-validator
+        working-directory: .
+        run: |
+          clap-validator --version
+          clap-validator validate "$RUNNER_TEMP/clap/Sustainer.clap"
+
+      - name: Zip Sustainer.clap
+        working-directory: ${{ runner.temp }}/clap
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          zip -r "$RUNNER_TEMP/dist/$RELEASE_ZIP" Sustainer.clap
+          unzip -l "$RUNNER_TEMP/dist/$RELEASE_ZIP"
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: ${{ runner.temp }}/dist/${{ env.RELEASE_ZIP }}
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: sustainer
+    env:
+      RELEASE_ZIP: Sustainer-${{ needs.version.outputs.name }}-macos-universal.zip
+    steps:
+      - name: Check out sustainer
+        uses: actions/checkout@v4
+        with:
+          path: sustainer
+
+      - name: Check out AURA (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AURA_REPO }}
+          ref: ${{ env.AURA_REF }}
+          path: aura
+
+      - name: Install Rust (stable, both Apple targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sustainer
+          cache-directories: aura/tools/cargo-aura/target
+
+      - name: Install cargo-aura
+        working-directory: .
+        run: cargo install --path aura/tools/cargo-aura --locked
+
+      - name: Build universal Sustainer.clap
+        # Universal binary, CFBundleIdentifier net.clisten4.sustainer, ad-hoc
+        # signature: see tools/package-macos.sh.
+        env:
+          AURA_PATH: ${{ github.workspace }}/aura
+        run: tools/package-macos.sh "$RUNNER_TEMP/clap"
+
+      - name: Install clap-validator
+        working-directory: .
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/clap-validator.zip" \
+            "https://github.com/free-audio/clap-validator/releases/download/${CLAP_VALIDATOR_VERSION}/${CLAP_VALIDATOR_ASSET_MACOS}"
+          mkdir -p "$RUNNER_TEMP/clap-validator"
+          unzip -q "$RUNNER_TEMP/clap-validator.zip" -d "$RUNNER_TEMP/clap-validator"
+          # The zip may wrap a .tar.gz that holds the binary.
+          for archive in "$RUNNER_TEMP"/clap-validator/*.tar.gz; do
+            [ -e "$archive" ] && tar -xzf "$archive" -C "$RUNNER_TEMP/clap-validator"
+          done
+          bin="$(find "$RUNNER_TEMP/clap-validator" -type f -name clap-validator | head -n1)"
+          test -n "$bin"
+          chmod +x "$bin"
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+
+      - name: clap-validator (arm64)
+        working-directory: .
+        run: |
+          clap-validator --version
+          clap-validator validate "$RUNNER_TEMP/clap/Sustainer.clap"
+
+      - name: clap-validator (x86_64 under Rosetta)
+        # Skipped, with a log line, if the runner has no Rosetta.
+        working-directory: .
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::notice::Rosetta is not available on this runner; x86_64 slice not validated"
+            exit 0
+          fi
+          arch -x86_64 "$(command -v clap-validator)" validate --in-process \
+            "$RUNNER_TEMP/clap/Sustainer.clap"
+
+      - name: Zip the bundle
+        # ditto keeps the bundle's permissions and ad-hoc signature.
+        working-directory: .
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          ditto -c -k --keepParent "$RUNNER_TEMP/clap/Sustainer.clap" "$RUNNER_TEMP/dist/$RELEASE_ZIP"
+          unzip -l "$RUNNER_TEMP/dist/$RELEASE_ZIP"
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-universal
+          path: ${{ runner.temp }}/dist/${{ env.RELEASE_ZIP }}
+          if-no-files-found: error
+
+  publish:
+    # Collects both zips and writes SHA256SUMS. Only a pushed `v*` tag creates
+    # a GitHub Release; every other run keeps the files as a workflow artifact.
+    needs: [version, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      NAME: ${{ needs.version.outputs.name }}
+    steps:
+      - name: Download the zips
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          test -f "Sustainer-$NAME-linux-x86_64.zip"
+          test -f "Sustainer-$NAME-macos-universal.zip"
+          sha256sum Sustainer-*.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sustainer-${{ env.NAME }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create the GitHub Release
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Sustainer $NAME" \
+            --generate-notes \
+            "Sustainer-$NAME-linux-x86_64.zip" \
+            "Sustainer-$NAME-macos-universal.zip" \
+            SHA256SUMS

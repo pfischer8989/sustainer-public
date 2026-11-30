@@ -1,0 +1,18 @@
+[vendor]
+name = "cListen4"
+id = "clisten4"
+url = ""
+
+[[plugin]]
+name = "Sustainer"
+bundle_id = "sustainer-aura"
+crate = "sustainer-aura"
+category = "effect"
+
+# Where `cargo aura install --clap|--vst3|--lv2` copies artifacts.
+# `dir` is the base; format subdirs CLAP / VST3 / LV2 are appended.
+# Env vars expand: %LOCALAPPDATA%, %COMMONPROGRAMFILES%, $HOME, …
+# Per-format full path: clap = "C:\\Program Files\\Common Files\\CLAP"
+# Env CLAPINS / VST3INS still override when set.
+[install]
+dir = "%LOCALAPPDATA%\\Programs\\Common"

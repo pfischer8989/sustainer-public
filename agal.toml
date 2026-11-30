@@ -1,0 +1,5 @@
+# agal orientation for this plugin workspace
+# https://github.com/LX-Audiolabs/agal
+
+[project]
+name = "sustainer-aura"

@@ -1,0 +1,43 @@
+[package]
+name = "sustainer-aura"
+version = "0.1.0"
+authors = ["cListen4"]
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Sustainer Aura — AURA plugin"
+publish = false
+
+# Standalone package (not a member of the AURA framework workspace).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+default = ["clap"]
+clap = ["lx-aura/clap"]
+vst3 = ["lx-aura/vst3"]
+lv2 = ["lx-aura/lv2"]
+
+[dependencies]
+lx-aura = { path = "../aura/crates/aura" }
+lx-aura-editor = { path = "../aura/crates/aura-editor", default-features = false, features = ["backend-femtovg-wgpu"] }
+slint = { version = "=1.18.1", default-features = false, features = ["std", "raw-window-handle-06", "compat-1-2"] }
+
+[build-dependencies]
+lx-aura-build = { path = "../aura/crates/aura-build" }
+
+[dev-dependencies]
+lx-aura-test = { path = "../aura/crates/aura-test" }
+
+# Linux only: the editor's first-frame guard (src/first_frame.rs) asks the X
+# server whether the editor window is visible. x11rb is already in the build
+# through baseview; these add no new crates. Caret versions so they unify with
+# whatever baseview/x11rb the AURA checkout pins.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13.2", default-features = false }
+
+# The guard's X11 test drives a bare baseview window (also already in the build).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+baseview = "0.3.4"
+raw-window-handle = "0.6.2"
