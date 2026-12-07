@@ -1,5 +1,7 @@
 # Sustainer
 
+![Sustainer faceplate](docs/faceplate.png)
+
 Sustainer is a guitar pedal as a CLAP plugin: an infinite-style sustain that
 still decays naturally, plus diatonic harmony voices that follow the key you
 play in. It is built on [AURA](https://github.com/LX-Audiolabs/aura) (Rust,
