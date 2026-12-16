@@ -33,9 +33,8 @@ gain. Sustain is on by default at 50%; every harmony voice is off by default.
 
 ## Install
 
-Pre-compiled builds are on the
-[Releases page](https://github.com/pfischer8989/sustainer-public/releases).
-Each release has:
+Pre-compiled builds are available on Gumroad, pay what you want. The source is
+here under GPL-3.0-or-later. Each build has:
 
 - `Sustainer-<version>-linux-x86_64.zip`: Linux, x86_64.
 - `Sustainer-<version>-macos-universal.zip`: macOS, Apple Silicon and Intel.
@@ -143,7 +142,8 @@ CI (`.github/workflows/ci.yml`) builds and tests on Linux and macOS, runs
 clippy, validates the plugin with clap-validator, and uploads faceplate
 screenshots and a macOS bundle as workflow artifacts. Releases come from
 `.github/workflows/release.yml`: pushing a `v*` tag builds both zips,
-validates them, and publishes them with `SHA256SUMS` as a GitHub Release.
+validates them, keeps them with `SHA256SUMS` as a workflow artifact for 90
+days, and creates a GitHub Release with notes only (no files attached).
 
 ## Notes
 
