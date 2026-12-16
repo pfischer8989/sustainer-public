@@ -1,12 +1,13 @@
 name: Release
 
 # Builds the pre-compiled Sustainer.clap zips for Linux x86_64 and macOS
-# universal (arm64 + x86_64) and, on a pushed `v*` tag only, publishes them with
-# a SHA256SUMS file as a GitHub Release.
+# universal (arm64 + x86_64) and keeps them, with a SHA256SUMS file, as a
+# workflow artifact for 90 days. Compiled builds are distributed on Gumroad, so
+# no binaries or checksums are attached to GitHub Releases.
 #
-# A manual run (workflow_dispatch) or a pull request that changes this file
-# builds the same zips and keeps them as a workflow artifact, so the packaging
-# can be checked without releasing anything.
+# On a pushed `v*` tag the workflow also creates a GitHub Release with notes
+# only. A manual run (workflow_dispatch) or a pull request that changes this
+# file builds the same zips without creating a release.
 
 on:
   push:
@@ -242,8 +243,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # Collects both zips and writes SHA256SUMS. Only a pushed `v*` tag creates
-    # a GitHub Release; every other run keeps the files as a workflow artifact.
+    # Collects both zips, writes SHA256SUMS and keeps them as a workflow
+    # artifact. Only a pushed `v*` tag creates a GitHub Release, with notes only.
     needs: [version, linux, macos]
     runs-on: ubuntu-latest
     permissions:
@@ -272,18 +273,20 @@ jobs:
           name: Sustainer-${{ env.NAME }}
           path: dist/*
           if-no-files-found: error
+          retention-days: 90
 
       - name: Create the GitHub Release
         if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-        working-directory: dist
+        # Notes only: compiled builds are on Gumroad, not attached here.
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            Compiled builds of Sustainer are available on Gumroad (pay what you want).
+
+            Source is here under GPL-3.0-or-later.
         run: |
           gh release create "$NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Sustainer $NAME" \
-            --generate-notes \
-            "Sustainer-$NAME-linux-x86_64.zip" \
-            "Sustainer-$NAME-macos-universal.zip" \
-            SHA256SUMS
+            --notes "$NOTES"
