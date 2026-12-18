@@ -33,8 +33,9 @@ gain. Sustain is on by default at 50%; every harmony voice is off by default.
 
 ## Install
 
-Pre-compiled builds are available on Gumroad, pay what you want. The source is
-here under GPL-3.0-or-later. Each build has:
+Pre-compiled builds are available on Gumroad
+(<https://clisten4.gumroad.com>), pay what you want. The source is here under
+GPL-3.0-or-later. Each build has:
 
 - `Sustainer-<version>-linux-x86_64.zip`: Linux, x86_64.
 - `Sustainer-<version>-macos-universal.zip`: macOS, Apple Silicon and Intel.
@@ -140,10 +141,11 @@ tools/render-faceplate.sh /tmp/faceplate   # needs slint-viewer 1.18.1 on PATH a
 
 CI (`.github/workflows/ci.yml`) builds and tests on Linux and macOS, runs
 clippy, validates the plugin with clap-validator, and uploads faceplate
-screenshots and a macOS bundle as workflow artifacts. Releases come from
-`.github/workflows/release.yml`: pushing a `v*` tag builds both zips,
-validates them, keeps them with `SHA256SUMS` as a workflow artifact for 90
-days, and creates a GitHub Release with notes only (no files attached).
+screenshots and a macOS bundle as workflow artifacts. Release builds come
+from `.github/workflows/release.yml`: pushing a `v*` tag, or running it by
+hand, builds both zips, validates them, and keeps them with `SHA256SUMS` as a
+workflow artifact for 90 days. Compiled builds are distributed on Gumroad
+(<https://clisten4.gumroad.com>); the source is here under GPL-3.0-or-later.
 
 ## Notes
 
